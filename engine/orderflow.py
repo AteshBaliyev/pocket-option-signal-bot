@@ -43,7 +43,7 @@ class OrderBookSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class OrderFlowSnapshot:
-    """Computed Volume Delta, CVD trend/divergence, and Absorption state."""
+    """Computed Volume Delta, Relative Volume (RVOL), CVD divergence, and Absorption state."""
 
     has_real_delta: bool
     delta_bias: str  # "BULLISH" | "BEARISH" | "NEUTRAL"
@@ -53,6 +53,10 @@ class OrderFlowSnapshot:
     cvd_divergence: str | None  # "BULLISH_CVD_DIV" | "BEARISH_CVD_DIV" | None
     absorption: str | None  # "BULLISH_ABSORPTION" | "BEARISH_ABSORPTION" | None
     closing_pressure: float  # 0..1 candle close location proxy for FX
+    rvol: float  # Current bar volume / SMA(volume, 20) (or range proxy on FX)
+    liquidity_regime: str  # "HIGH" (>=1.25) | "NORMAL" | "THIN" (<0.65)
+    rvol_is_proxy: bool
+    taker_buy_ratio_pct: float  # 0..100 aggressive taker buy share
     summary_text: str
 
 
@@ -181,8 +185,9 @@ def analyze_orderflow(
     raw_df: pd.DataFrame,
     closed_df: pd.DataFrame,
     smc: SMCSnapshot,
+    agg_trades: AggTradesSnapshot | None = None,
 ) -> OrderFlowSnapshot:
-    """Analyze real taker buy/sell delta, CVD slope, CVD divergence, and absorption."""
+    """Analyze Relative Volume (RVOL), taker buy/sell delta, CVD divergence, and absorption."""
     has_real_delta = (
         "buy_vol" in closed_df.columns
         and "delta" in closed_df.columns
@@ -199,41 +204,143 @@ def analyze_orderflow(
     last_range = max(h[-1] - l[-1], 1e-12)
     closing_pressure = float((c[-1] - l[-1]) / last_range)
 
-    # Absorption check (works on real volume; skipped if volume is all zeros)
-    absorption: str | None = None
+    # Relative Volume (RVOL = current_volume / SMA(volume, 20)); FX falls back to range-activity ratio
     has_vol = bool(np.any(v > 0.0))
-    if has_vol and len(v) >= 22:
-        avg_vol_20 = float(np.mean(v[-22:-2]))
-        near_key_zone = (
-            smc.near_bull_ob
-            or smc.near_bear_ob
+    if has_vol and len(v) >= 21:
+        sma_vol_20 = float(np.mean(v[-21:-1]))
+        rvol_closed = (float(v[-1]) / sma_vol_20) if sma_vol_20 > 1e-12 else 1.0
+        # Also blend live forming bar pace only if forming bar already exceeds average
+        live_v = float(raw_df.iloc[-1].get("volume", 0.0)) if len(raw_df) > len(closed_df) else 0.0
+        rvol_live = (live_v / sma_vol_20) if sma_vol_20 > 1e-12 else 0.0
+        rvol = max(rvol_closed, rvol_live)
+        rvol_is_proxy = False
+    else:
+        ranges = np.maximum(h - l, 1e-12)
+        if len(ranges) >= 21:
+            sma_rng_20 = float(np.mean(ranges[-21:-1]))
+            rvol = (float(ranges[-1]) / sma_rng_20) if sma_rng_20 > 1e-12 else 1.0
+        else:
+            rvol = 1.0
+        rvol_is_proxy = True
+
+    rvol = round(float(np.clip(rvol, 0.0, 8.0)), 2)
+    if rvol >= 1.25:
+        liquidity_regime = "HIGH"
+    elif rvol < 0.65:
+        liquidity_regime = "THIN"
+    else:
+        liquidity_regime = "NORMAL"
+
+    # Symmetric Taker Buy Ratio % (live aggTrades -> closed candle taker buy_vol -> FX closing pressure)
+    taker_buy_ratio_pct = closing_pressure * 100.0
+    if agg_trades is not None:
+        taker_buy_ratio_pct = float(agg_trades.buy_pressure_pct)
+    elif has_real_delta:
+        bv = closed_df["buy_vol"].to_numpy(dtype=float)
+        vol_3 = float(np.sum(v[-3:])) if len(v) >= 3 else float(v[-1])
+        bv_3 = float(np.sum(bv[-3:])) if len(bv) >= 3 else float(bv[-1])
+        if vol_3 > 1e-12:
+            taker_buy_ratio_pct = float(np.clip((bv_3 / vol_3) * 100.0, 0.0, 100.0))
+
+    # Pre-compute CVD metrics if available so Absorption can verify buyer/seller absorption cleanly
+    closed_delta_ratio = 0.0
+    live_delta_ratio = 0.0
+    cvd_slope_norm = 0.0
+    cvd_divergence: str | None = None
+    if has_real_delta:
+        delta_closed = closed_df["delta"].to_numpy(dtype=float)
+        cvd_closed = closed_df["cvd"].to_numpy(dtype=float)
+        vol_closed = closed_df["volume"].to_numpy(dtype=float)
+
+        closed_vol_last = max(float(vol_closed[-1]), 1e-9)
+        closed_delta_ratio = float(np.clip(delta_closed[-1] / closed_vol_last, -1.0, 1.0))
+
+        live_row = raw_df.iloc[-1]
+        live_vol = max(float(live_row.get("volume", 0.0)), 1e-9)
+        live_delta = float(live_row.get("delta", 0.0))
+        live_delta_ratio = float(np.clip(live_delta / live_vol, -1.0, 1.0))
+
+        avg_vol = float(np.mean(vol_closed[-20:])) if len(vol_closed) >= 20 else float(np.mean(vol_closed))
+        avg_vol_safe = max(avg_vol, 1e-9)
+        delta_5 = float(np.sum(delta_closed[-5:]))
+        cvd_slope_norm = delta_5 / (5.0 * avg_vol_safe)
+
+        # Symmetric CVD Divergence across confirmed swings (more recent swing wins if both appear)
+        lookback = min(len(closed_df), 110)
+        cvd_win = cvd_closed[-lookback:]
+        bull_div_idx = -1
+        bear_div_idx = -1
+        if len(smc.swing_low_points) >= 2:
+            (_i1, p1), (idx2, p2) = smc.swing_low_points[-2], smc.swing_low_points[-1]
+            idx1 = _i1
+            if idx2 >= len(cvd_win) - 35 and p2 <= p1 and cvd_win[idx2] > cvd_win[idx1]:
+                bull_div_idx = idx2
+        if len(smc.swing_high_points) >= 2:
+            (_i1, p1), (idx2, p2) = smc.swing_high_points[-2], smc.swing_high_points[-1]
+            idx1 = _i1
+            if idx2 >= len(cvd_win) - 35 and p2 >= p1 and cvd_win[idx2] < cvd_win[idx1]:
+                bear_div_idx = idx2
+        if bull_div_idx >= 0 and bull_div_idx >= bear_div_idx:
+            cvd_divergence = "BULLISH_CVD_DIV"
+        elif bear_div_idx > bull_div_idx and bear_div_idx >= 0:
+            cvd_divergence = "BEARISH_CVD_DIV"
+
+    # Mirror-Symmetric Institutional Absorption check:
+    # High participation (RVOL > 1.4) at local extreme / S-R zone + opposing taker absorption
+    absorption: str | None = None
+    if len(c) >= 12:
+        new_local_low = float(np.min(l[-2:])) <= float(np.min(l[-12:-2]))
+        new_local_high = float(np.max(h[-2:])) >= float(np.max(h[-12:-2]))
+        near_bull_zone = (
+            new_local_low
+            or smc.near_bull_ob
             or smc.near_bull_fvg
-            or smc.near_bear_fvg
-            or abs(smc.poc_dist_atr) <= 0.85
-            or smc.liquidity_sweep is not None
+            or smc.liquidity_sweep == "BULLISH_SWEEP"
+            or (-0.85 <= smc.poc_dist_atr <= 0.45)
         )
-        for idx in (-1, -2):
-            rng = max(h[idx] - l[idx], 1e-12)
-            body_ratio = abs(c[idx] - o[idx]) / rng
-            if avg_vol_20 > 0 and v[idx] > 1.6 * avg_vol_20 and body_ratio < 0.35:
-                lower_wick = (min(o[idx], c[idx]) - l[idx]) / rng
-                upper_wick = (h[idx] - max(o[idx], c[idx])) / rng
-                if lower_wick >= 0.42 and (near_key_zone or smc.bias == "BULLISH"):
-                    absorption = "BULLISH_ABSORPTION"
-                    break
-                if upper_wick >= 0.42 and (near_key_zone or smc.bias == "BEARISH"):
-                    absorption = "BEARISH_ABSORPTION"
-                    break
+        near_bear_zone = (
+            new_local_high
+            or smc.near_bear_ob
+            or smc.near_bear_fvg
+            or smc.liquidity_sweep == "BEARISH_SWEEP"
+            or (-0.45 <= smc.poc_dist_atr <= 0.85)
+        )
+        rng_last = max(float(h[-1] - l[-1]), 1e-12)
+        body_ratio_last = abs(float(c[-1] - o[-1])) / rng_last
+        l_wick_last = max(0.0, min(float(o[-1]), float(c[-1])) - float(l[-1])) / rng_last
+        u_wick_last = max(0.0, float(h[-1]) - max(float(o[-1]), float(c[-1]))) / rng_last
+
+        bull_abs = (
+            rvol > 1.4
+            and near_bull_zone
+            and (
+                (has_real_delta and (taker_buy_ratio_pct > 53.0 or cvd_slope_norm > 0.04))
+                or (body_ratio_last < 0.38 and l_wick_last >= 0.42)
+            )
+        )
+        bear_abs = (
+            rvol > 1.4
+            and near_bear_zone
+            and (
+                (has_real_delta and (taker_buy_ratio_pct < 47.0 or cvd_slope_norm < -0.04))
+                or (body_ratio_last < 0.38 and u_wick_last >= 0.42)
+            )
+        )
+        if bull_abs and not bear_abs:
+            absorption = "BULLISH_ABSORPTION"
+        elif bear_abs and not bull_abs:
+            absorption = "BEARISH_ABSORPTION"
+        elif bull_abs and bear_abs:
+            absorption = "BULLISH_ABSORPTION" if taker_buy_ratio_pct >= 50.0 else "BEARISH_ABSORPTION"
 
     if not has_real_delta:
-        # Honest FX fallback: closing pressure + range impulse (never fabricates CVD)
         if closing_pressure >= 0.65 and c[-1] > o[-1]:
             delta_bias = "BULLISH"
         elif closing_pressure <= 0.35 and c[-1] < o[-1]:
             delta_bias = "BEARISH"
         else:
             delta_bias = "NEUTRAL"
-        summary = f"Price Pressure {closing_pressure*100:.0f}% (Spot FX)"
+        summary = f"RVOL {rvol:.2f}x | Price Pressure {closing_pressure*100:.0f}% (Spot FX)"
         if absorption:
             summary += f" | {'Bull Abs' if 'BULL' in absorption else 'Bear Abs'}"
         return OrderFlowSnapshot(
@@ -245,41 +352,12 @@ def analyze_orderflow(
             cvd_divergence=None,
             absorption=absorption,
             closing_pressure=round(closing_pressure, 3),
+            rvol=rvol,
+            liquidity_regime=liquidity_regime,
+            rvol_is_proxy=rvol_is_proxy,
+            taker_buy_ratio_pct=round(taker_buy_ratio_pct, 1),
             summary_text=summary,
         )
-
-    delta_closed = closed_df["delta"].to_numpy(dtype=float)
-    cvd_closed = closed_df["cvd"].to_numpy(dtype=float)
-    vol_closed = closed_df["volume"].to_numpy(dtype=float)
-
-    closed_vol_last = max(float(vol_closed[-1]), 1e-9)
-    closed_delta_ratio = float(np.clip(delta_closed[-1] / closed_vol_last, -1.0, 1.0))
-
-    live_row = raw_df.iloc[-1]
-    live_vol = max(float(live_row.get("volume", 0.0)), 1e-9)
-    live_delta = float(live_row.get("delta", 0.0))
-    live_delta_ratio = float(np.clip(live_delta / live_vol, -1.0, 1.0))
-
-    # 5-bar normalized CVD slope
-    avg_vol = float(np.mean(vol_closed[-20:])) if len(vol_closed) >= 20 else float(np.mean(vol_closed))
-    avg_vol_safe = max(avg_vol, 1e-9)
-    delta_5 = float(np.sum(delta_closed[-5:]))
-    cvd_slope_norm = delta_5 / (5.0 * avg_vol_safe)
-
-    # CVD Divergence across confirmed SMC swings (within last 110 closed bars)
-    cvd_divergence: str | None = None
-    lookback = min(len(closed_df), 110)
-    cvd_win = cvd_closed[-lookback:]
-
-    if len(smc.swing_low_points) >= 2:
-        (idx1, p1), (idx2, p2) = smc.swing_low_points[-2], smc.swing_low_points[-1]
-        if idx2 >= len(cvd_win) - 35 and p2 <= p1 and cvd_win[idx2] > cvd_win[idx1]:
-            cvd_divergence = "BULLISH_CVD_DIV"
-
-    if cvd_divergence is None and len(smc.swing_high_points) >= 2:
-        (idx1, p1), (idx2, p2) = smc.swing_high_points[-2], smc.swing_high_points[-1]
-        if idx2 >= len(cvd_win) - 35 and p2 >= p1 and cvd_win[idx2] < cvd_win[idx1]:
-            cvd_divergence = "BEARISH_CVD_DIV"
 
     if cvd_slope_norm >= 0.05 and (closed_delta_ratio > 0 or live_delta_ratio > 0.05):
         delta_bias = "BULLISH"
@@ -292,7 +370,7 @@ def analyze_orderflow(
     else:
         delta_bias = "NEUTRAL"
 
-    parts = [f"5m-CVD {cvd_slope_norm:+.2f}", f"Live Δ {live_delta_ratio*100:+.0f}%"]
+    parts = [f"RVOL {rvol:.2f}x", f"5m-CVD {cvd_slope_norm:+.2f}", f"Buy {taker_buy_ratio_pct:.0f}%"]
     if cvd_divergence:
         parts.append("Bull CVD Div" if "BULL" in cvd_divergence else "Bear CVD Div")
     if absorption:
@@ -307,6 +385,10 @@ def analyze_orderflow(
         cvd_divergence=cvd_divergence,
         absorption=absorption,
         closing_pressure=round(closing_pressure, 3),
+        rvol=rvol,
+        liquidity_regime=liquidity_regime,
+        rvol_is_proxy=rvol_is_proxy,
+        taker_buy_ratio_pct=round(taker_buy_ratio_pct, 1),
         summary_text=" | ".join(parts),
     )
 

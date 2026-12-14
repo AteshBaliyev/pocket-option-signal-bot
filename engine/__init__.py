@@ -19,6 +19,7 @@ from engine.indicators import (
     detect_price_action,
     detect_rsi_divergence,
 )
+from engine.manipulation import ManipulationSnapshot, analyze_manipulation
 from engine.market_worker import MarketCache, MarketDataFetcher, MarketWorker
 from engine.news_filter import EconomicEvent, NewsFilter
 from engine.notifier import RetentionNotifier
@@ -43,6 +44,7 @@ __all__ = [
     "EXPIRY_MODES",
     "EconomicEvent",
     "IndicatorSnapshot",
+    "ManipulationSnapshot",
     "MarketCache",
     "MarketDataFetcher",
     "MarketWorker",
@@ -58,6 +60,7 @@ __all__ = [
     "SessionManager",
     "SignalEvaluation",
     "SwingLevels",
+    "analyze_manipulation",
     "analyze_orderflow",
     "analyze_smc_structure",
     "check_btc_leader",

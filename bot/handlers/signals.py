@@ -193,15 +193,6 @@ def _format_signal_report_caption(
     regime_name = t("regime_trend_label") if ev.regime == "TREND" else t("regime_range_label")
     regime_text = f"{regime_name} (ADX <code>{adx_val}</code>)"
 
-    if trace and "AggTrades" not in trace.cvd_summary and "Spot FX" not in trace.orderbook_summary:
-        ob_short = trace.orderbook_summary
-        flow_short = trace.cvd_summary.split(" | Vel")[0]
-        orderflow_text = f"<code>{escape(flow_short)}</code> | <code>{escape(ob_short)}</code>"
-    elif trace:
-        orderflow_text = f"<code>{escape(trace.cvd_summary)}</code>"
-    else:
-        orderflow_text = "<code>Live Order Flow</code>"
-
     rsi_val = factors.get("rsi_1m", "--")
     stoch_k = factors.get("stoch_k", "--")
     rsi_div = factors.get("rsi_div")
@@ -228,10 +219,60 @@ def _format_signal_report_caption(
         rsi_state = "Neutral"
     rsi_state_full = f"{rsi_state} • Stoch {stoch_k}"
 
-    smc_tech_text = escape(trace.smc_summary if trace else f"15m {factors.get('ema_bias_15m', 'N/A')}")
-    ema15 = factors.get("ema_bias_15m", "N/A")
-    smc_short = smc_tech_text.split(" | POC ")[0] if " | POC " in smc_tech_text else smc_tech_text
-    smc_full = f"<code>{smc_short}</code> • 15m EMA {escape(str(ema15))}"
+    if trace and trace.manipulation_summary:
+        if factors.get("smc_sweep"):
+            manip_text = t("manip_sweep_label")
+        elif factors.get("manip_wyckoff") == "SPRING":
+            manip_text = t("manip_spring_label")
+        elif factors.get("manip_wyckoff") == "UPTHRUST":
+            manip_text = t("manip_upthrust_label")
+        elif factors.get("manip_zone_reclaim"):
+            manip_text = t("manip_reclaim_label")
+        elif factors.get("smc_bos"):
+            manip_text = t("manip_bos_label")
+        else:
+            manip_text = escape(trace.manipulation_summary)
+    else:
+        manip_text = escape(f"15m EMA {factors.get('ema_bias_15m', 'N/A')}")
+
+    rvol_val = factors.get("rvol", 1.0)
+    rvol_num = float(rvol_val) if isinstance(rvol_val, (int, float)) else 1.0
+    obi_bid = factors.get("obi_bid_pct")
+    agg_buy = factors.get("agg_buy_pct")
+    taker_buy = factors.get("taker_buy_pct", 50.0)
+    taker_num = float(taker_buy) if isinstance(taker_buy, (int, float)) else 50.0
+
+    if isinstance(obi_bid, (int, float)):
+        wall_part = (
+            t("liq_bid_wall", pct=f"{float(obi_bid):.0f}")
+            if float(obi_bid) >= 50.0
+            else t("liq_ask_wall", pct=f"{100.0 - float(obi_bid):.0f}")
+        )
+    elif isinstance(agg_buy, (int, float)):
+        wall_part = (
+            t("liq_bid_wall", pct=f"{float(agg_buy):.0f}")
+            if float(agg_buy) >= 50.0
+            else t("liq_ask_wall", pct=f"{100.0 - float(agg_buy):.0f}")
+        )
+    else:
+        wall_part = t("liq_taker_flow", pct=f"{taker_num:.0f}")
+    liquidity_text = f"{t('liq_rvol_fmt', rvol=f'{rvol_num:.2f}')} • {wall_part}"
+
+    kz_code = str(factors.get("killzone", "OFF_PEAK"))
+    day_prof = str(factors.get("day_profile", "MIDWEEK_PEAK"))
+    kz_key = {
+        "LONDON_KZ": "kz_london",
+        "NY_KZ": "kz_ny",
+        "ASIAN_RANGE": "kz_asian",
+        "CRYPTO_24_7": "kz_crypto",
+        "OFF_PEAK": "kz_offpeak",
+    }.get(kz_code, "kz_offpeak")
+    day_key = {
+        "MONDAY_HUNT": "day_monday_hunt",
+        "FRIDAY_PROFIT": "day_friday_profit",
+        "WEEKEND_CRYPTO": "day_weekend_crypto",
+    }.get(day_prof, "day_active_liq")
+    session_text = f"{t(kz_key)} • {t(day_key)}"
 
     is_call = ev.direction == "CALL"
     direction_emoji = "🟢" if is_call else "🔴"
@@ -271,10 +312,11 @@ def _format_signal_report_caption(
         tz_label=escape(tz_label),
         local_time=escape(local_time),
         regime_text=regime_text,
-        orderflow_text=orderflow_text,
+        manip_text=manip_text,
+        liquidity_text=liquidity_text,
+        session_text=session_text,
         rsi_value=rsi_val,
         rsi_state=escape(rsi_state_full),
-        smc_tech_text=smc_full,
         score=ev.score,
         direction_emoji=direction_emoji,
         direction_label=direction_label,
@@ -683,12 +725,20 @@ async def _run_live_scan_sequence(
         return
 
     trace: ScanTrace | None = evaluation.scan_trace
-    smc_txt = trace.smc_summary if trace else "Analyzing..."
-    ob_txt = trace.orderbook_summary if trace else "Analyzing..."
+    smc_txt = (
+        f"{trace.manipulation_summary} | {trace.smc_summary}"
+        if (trace and trace.manipulation_summary)
+        else (trace.smc_summary if trace else "Analyzing...")
+    )
+    ob_txt = trace.liquidity_summary or trace.orderbook_summary if trace else "Analyzing..."
     cvd_txt = trace.cvd_summary if trace else "Analyzing..."
     ind_txt = trace.indicators_summary if trace else "Analyzing..."
     candle_txt = trace.candle_summary if trace else "Analyzing..."
-    guard_txt = trace.risk_guard_summary if trace else "Checking..."
+    guard_txt = (
+        f"{trace.session_summary} | {trace.risk_guard_summary}"
+        if (trace and trace.session_summary)
+        else (trace.risk_guard_summary if trace else "Checking...")
+    )
 
     # --- STAGE 2: Candidate Locked + SMC & Microstructure ---
     stage2_text = t(

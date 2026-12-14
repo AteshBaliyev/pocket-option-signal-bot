@@ -210,31 +210,38 @@ def analyze_smc_structure(
     recent_high_break = float(np.max(c_w[-6:]))
     recent_low_break = float(np.min(c_w[-6:]))
 
-    # Compare against the most recent swing formed at least 4 bars before the end
+    # Symmetric BOS / CHoCH evaluation: when both happen within 6 bars, the more recent break wins
     prior_highs = [pt for pt in swing_highs if pt[0] < len(c_w) - 4]
     prior_lows = [pt for pt in swing_lows if pt[0] < len(c_w) - 4]
 
+    bull_break_idx = -1
+    bear_break_idx = -1
     if prior_highs:
         ref_high = prior_highs[-1][1]
-        if recent_high_break > ref_high and last_closed >= ref_high * 0.9995:
-            if bias == "BEARISH":
-                choch_type = "BULLISH_CHOCH"
-                bias = "BULLISH"
-            else:
-                bos_type = "BULLISH_BOS"
-                bias = "BULLISH"
+        break_bars = [idx for idx in range(max(0, len(c_w) - 6), len(c_w)) if c_w[idx] > ref_high]
+        if break_bars and last_closed >= ref_high * 0.9995:
+            bull_break_idx = break_bars[-1]
 
-    if prior_lows and bos_type is None and choch_type is None:
+    if prior_lows:
         ref_low = prior_lows[-1][1]
-        if recent_low_break < ref_low and last_closed <= ref_low * 1.0005:
-            if bias == "BULLISH":
-                choch_type = "BEARISH_CHOCH"
-                bias = "BEARISH"
-            else:
-                bos_type = "BEARISH_BOS"
-                bias = "BEARISH"
+        break_bars = [idx for idx in range(max(0, len(c_w) - 6), len(c_w)) if c_w[idx] < ref_low]
+        if break_bars and last_closed <= ref_low * 1.0005:
+            bear_break_idx = break_bars[-1]
 
-    # Liquidity Sweep (Stop Hunt) on last 4 closed candles
+    if bull_break_idx >= 0 and bull_break_idx >= bear_break_idx:
+        if bias == "BEARISH":
+            choch_type = "BULLISH_CHOCH"
+        else:
+            bos_type = "BULLISH_BOS"
+        bias = "BULLISH"
+    elif bear_break_idx > bull_break_idx and bear_break_idx >= 0:
+        if bias == "BULLISH":
+            choch_type = "BEARISH_CHOCH"
+        else:
+            bos_type = "BEARISH_BOS"
+        bias = "BEARISH"
+
+    # Liquidity Sweep (Stop Hunt) on last 4 closed candles (symmetric wick-strength tie-break)
     liquidity_sweep: str | None = None
     sweep_check_bars = min(4, len(c_w))
     for k in range(len(c_w) - sweep_check_bars, len(c_w)):
@@ -242,17 +249,24 @@ def analyze_smc_structure(
         lower_wick_ratio = (min(o_w[k], c_w[k]) - l_w[k]) / bar_range
         upper_wick_ratio = (h_w[k] - max(o_w[k], c_w[k])) / bar_range
 
+        bull_hit = 0.0
+        bear_hit = 0.0
         eligible_lows = [p for idx, p in swing_lows if idx < k]
         if eligible_lows:
             target_low = eligible_lows[-1]
             if l_w[k] < target_low and c_w[k] > target_low and lower_wick_ratio >= 0.30:
-                liquidity_sweep = "BULLISH_SWEEP"
+                bull_hit = lower_wick_ratio
 
         eligible_highs = [p for idx, p in swing_highs if idx < k]
         if eligible_highs:
             target_high = eligible_highs[-1]
             if h_w[k] > target_high and c_w[k] < target_high and upper_wick_ratio >= 0.30:
-                liquidity_sweep = "BEARISH_SWEEP"
+                bear_hit = upper_wick_ratio
+
+        if bull_hit > bear_hit and bull_hit > 0.0:
+            liquidity_sweep = "BULLISH_SWEEP"
+        elif bear_hit > bull_hit and bear_hit > 0.0:
+            liquidity_sweep = "BEARISH_SWEEP"
 
     # Nearest swing levels above/below live price
     above_highs = [p for _, p in swing_highs if p > live_close]

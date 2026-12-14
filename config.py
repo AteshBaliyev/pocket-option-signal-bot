@@ -287,8 +287,8 @@ class Settings(BaseSettings):
         default="https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     )
     NEWS_POLL_INTERVAL_SECONDS: int = Field(default=900, ge=60, le=7200)
-    NEWS_LOCK_BEFORE_MINUTES: int = Field(default=10, ge=0, le=120)
-    NEWS_LOCK_AFTER_MINUTES: int = Field(default=10, ge=0, le=120)
+    NEWS_LOCK_BEFORE_MINUTES: int = Field(default=12, ge=0, le=120)
+    NEWS_LOCK_AFTER_MINUTES: int = Field(default=12, ge=0, le=120)
 
     # Rate Limiting & Settlement
     USER_RATE_LIMIT_MAX_REQUESTS: int = Field(default=8, ge=2, le=60)

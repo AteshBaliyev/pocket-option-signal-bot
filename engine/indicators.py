@@ -270,22 +270,31 @@ def detect_rsi_divergence(
 
     highs, lows = detect_confirmed_swings(h, l, left=3, right=3)
 
+    bull_div: tuple[int, str] | None = None
+    bear_div: tuple[int, str] | None = None
+
     if len(lows) >= 2:
         (i1, p1), (i2, p2) = lows[-2], lows[-1]
         if i2 >= n - 25 and not (np.isnan(r[i1]) or np.isnan(r[i2])):
             if p2 < p1 and r[i2] > r[i1] + 1.5 and r[i1] <= 46.0:
-                return "BULLISH_REGULAR"
-            if p2 > p1 and r[i2] < r[i1] - 1.5 and r[i2] <= 55.0:
-                return "BULLISH_HIDDEN"
+                bull_div = (i2, "BULLISH_REGULAR")
+            elif p2 > p1 and r[i2] < r[i1] - 1.5 and r[i2] <= 55.0:
+                bull_div = (i2, "BULLISH_HIDDEN")
 
     if len(highs) >= 2:
         (i1, p1), (i2, p2) = highs[-2], highs[-1]
         if i2 >= n - 25 and not (np.isnan(r[i1]) or np.isnan(r[i2])):
             if p2 > p1 and r[i2] < r[i1] - 1.5 and r[i1] >= 54.0:
-                return "BEARISH_REGULAR"
-            if p2 < p1 and r[i2] > r[i1] + 1.5 and r[i2] >= 45.0:
-                return "BEARISH_HIDDEN"
+                bear_div = (i2, "BEARISH_REGULAR")
+            elif p2 < p1 and r[i2] > r[i1] + 1.5 and r[i2] >= 45.0:
+                bear_div = (i2, "BEARISH_HIDDEN")
 
+    if bull_div and bear_div:
+        return bull_div[1] if bull_div[0] >= bear_div[0] else bear_div[1]
+    if bull_div:
+        return bull_div[1]
+    if bear_div:
+        return bear_div[1]
     return None
 
 
