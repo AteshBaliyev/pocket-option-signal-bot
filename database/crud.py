@@ -43,6 +43,7 @@ def get_user_signal_quota(
     tier1_limit: int = 15,
     tier2_limit: int = 25,
     tier3_limit: int = 50,
+    global_unlimited: bool = False,
 ) -> QuotaCheckResult:
     """Compute user's active tier quota in strict priority order, resetting UTC counters on rollover."""
     today_str = (now_utc or utcnow()).strftime("%Y-%m-%d")
@@ -53,9 +54,10 @@ def get_user_signal_quota(
     used_today = max(0, int(user.daily_signals_used or 0))
     qual_refs = max(0, int(user.qualified_referrals or 0))
 
-    # Priority 1: Lifetime Unlimited (Admin /grant_vip OR >=3 qualified referrals OR >=1 depositing referral)
+    # Priority 1: Unlimited (Global promo toggle OR Admin /grant_vip OR >=3 referrals OR >=1 depositor)
     if (
-        bool(user.is_admin_unlimited)
+        bool(global_unlimited)
+        or bool(user.is_admin_unlimited)
         or qual_refs >= 3
         or bool(user.has_depositing_referral)
     ):
@@ -468,11 +470,22 @@ async def check_and_consume_quota(
     free_limit: int = 15,
     vip_limit: int = 25,
     tier3_limit: int = 50,
+    global_unlimited: bool = False,
     consume: bool = True,
 ) -> QuotaCheckResult:
     """Check UTC-resetting 5-tier quota and decrement only when a real signal is delivered."""
     user = await get_user_by_tg_id(session, telegram_id)
     if user is None:
+        if global_unlimited:
+            return QuotaCheckResult(
+                allowed=True,
+                tier="unlimited",
+                used_today=0,
+                daily_limit=0,
+                remaining=999999,
+                is_unlimited=True,
+                free_trials_left=unverified_limit,
+            )
         return QuotaCheckResult(
             allowed=False,
             tier="tier0_trial",
@@ -489,6 +502,7 @@ async def check_and_consume_quota(
         tier1_limit=free_limit,
         tier2_limit=vip_limit,
         tier3_limit=tier3_limit,
+        global_unlimited=global_unlimited,
     )
 
     if quota.allowed and consume:
@@ -496,7 +510,7 @@ async def check_and_consume_quota(
         user.total_signals_received += 1
         user.last_signal_date = utcnow().date()
         user.updated_at = utcnow()
-        if not user.is_registered:
+        if not user.is_registered and not global_unlimited:
             user.free_trials_left = max(0, unverified_limit - int(user.total_signals_received))
         updated_quota = get_user_signal_quota(
             user,
@@ -504,6 +518,7 @@ async def check_and_consume_quota(
             tier1_limit=free_limit,
             tier2_limit=vip_limit,
             tier3_limit=tier3_limit,
+            global_unlimited=global_unlimited,
         )
         # Preserve allowed=True for the request that just consumed the final unit
         updated_quota.allowed = True

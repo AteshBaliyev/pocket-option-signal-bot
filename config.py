@@ -243,6 +243,10 @@ class Settings(BaseSettings):
     FREE_DAILY_SIGNAL_LIMIT: int = Field(default=15, ge=1)
     VIP_DAILY_SIGNAL_LIMIT: int = Field(default=25, ge=1)
     REFERRAL_TIER3_DAILY_LIMIT: int = Field(default=50, ge=1)
+    GLOBAL_UNLIMITED_MODE: bool = Field(
+        default=True,
+        description="Temporary toggle: True grants all users unlimited signals; set False to restore 5-tier limits.",
+    )
 
     @property
     def POCKET_OPTION_REF_URL(self) -> str:

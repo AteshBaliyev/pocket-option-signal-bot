@@ -30,9 +30,14 @@ logger = logging.getLogger(__name__)
 TranslateFn = Callable[..., str]
 
 
-def _tier_badge(t: TranslateFn, user: User) -> str:
+def _tier_badge(t: TranslateFn, user: User, *, global_unlimited: bool = False) -> str:
     qual_refs = int(user.qualified_referrals or 0)
-    if bool(user.is_admin_unlimited) or qual_refs >= 3 or bool(user.has_depositing_referral):
+    if (
+        bool(global_unlimited)
+        or bool(user.is_admin_unlimited)
+        or qual_refs >= 3
+        or bool(user.has_depositing_referral)
+    ):
         return t("tier_unlimited")
     if qual_refs >= 1:
         return t("tier_ref_50")
@@ -51,6 +56,7 @@ def format_quota_status(t: TranslateFn, user: User, settings: Settings) -> str:
         tier1_limit=settings.FREE_DAILY_SIGNAL_LIMIT,
         tier2_limit=settings.VIP_DAILY_SIGNAL_LIMIT,
         tier3_limit=settings.REFERRAL_TIER3_DAILY_LIMIT,
+        global_unlimited=settings.GLOBAL_UNLIMITED_MODE,
     )
     if quota.is_unlimited:
         return t("vip_unlimited_label")
@@ -143,7 +149,7 @@ def build_welcome_text(t: TranslateFn, user: User, settings: Settings) -> str:
     return t(
         "welcome_message",
         name=name,
-        tier_badge=_tier_badge(t, user),
+        tier_badge=_tier_badge(t, user, global_unlimited=settings.GLOBAL_UNLIMITED_MODE),
         active_sessions=escape(sessions_str),
         min_score=settings.MIN_CONFLUENCE_SCORE,
         vip_min=f"{settings.MIN_DEPOSIT_USD:.0f}",

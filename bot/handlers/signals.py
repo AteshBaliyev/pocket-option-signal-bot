@@ -242,7 +242,8 @@ def _format_signal_report_caption(
     discipline_note = f"\n\n🧘 <i>{t('discipline_break_notice')}</i>" if show_discipline else ""
 
     has_vip_promo_status = bool(
-        user.is_vip
+        settings.GLOBAL_UNLIMITED_MODE
+        or user.is_vip
         or user.is_admin_unlimited
         or user.has_depositing_referral
         or user.tier == "vip"
@@ -615,6 +616,7 @@ async def _run_live_scan_sequence(
             free_limit=settings.FREE_DAILY_SIGNAL_LIMIT,
             vip_limit=settings.VIP_DAILY_SIGNAL_LIMIT,
             tier3_limit=settings.REFERRAL_TIER3_DAILY_LIMIT,
+            global_unlimited=settings.GLOBAL_UNLIMITED_MODE,
             consume=False,
         )
 
@@ -749,6 +751,7 @@ async def _run_live_scan_sequence(
                 free_limit=settings.FREE_DAILY_SIGNAL_LIMIT,
                 vip_limit=settings.VIP_DAILY_SIGNAL_LIMIT,
                 tier3_limit=settings.REFERRAL_TIER3_DAILY_LIMIT,
+                global_unlimited=settings.GLOBAL_UNLIMITED_MODE,
                 consume=True,
             )
             if not quota.allowed:

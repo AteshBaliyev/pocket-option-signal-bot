@@ -167,9 +167,16 @@ class RetentionNotifier:
                 tier1_limit=self.settings.FREE_DAILY_SIGNAL_LIMIT,
                 tier2_limit=self.settings.VIP_DAILY_SIGNAL_LIMIT,
                 tier3_limit=self.settings.REFERRAL_TIER3_DAILY_LIMIT,
+                global_unlimited=self.settings.GLOBAL_UNLIMITED_MODE,
             )
 
-            if user.is_vip or user.is_admin_unlimited or user.has_depositing_referral or user.tier == "vip":
+            if (
+                self.settings.GLOBAL_UNLIMITED_MODE
+                or user.is_vip
+                or user.is_admin_unlimited
+                or user.has_depositing_referral
+                or user.tier == "vip"
+            ):
                 text = self.translator.t(
                     lang,
                     "alert_vip_high_prob",
@@ -239,7 +246,7 @@ class RetentionNotifier:
 
     async def check_funnel_reminders(self) -> int:
         """Send one-time 6h registration reminders and 12h deposit conversion reminders."""
-        if self.bot is None:
+        if self.bot is None or self.settings.GLOBAL_UNLIMITED_MODE:
             return 0
         sent_count = 0
 
@@ -467,6 +474,7 @@ class RetentionNotifier:
                 tier1_limit=self.settings.FREE_DAILY_SIGNAL_LIMIT,
                 tier2_limit=self.settings.VIP_DAILY_SIGNAL_LIMIT,
                 tier3_limit=self.settings.REFERRAL_TIER3_DAILY_LIMIT,
+                global_unlimited=self.settings.GLOBAL_UNLIMITED_MODE,
             )
 
             if quota.allowed:

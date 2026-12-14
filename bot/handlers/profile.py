@@ -57,7 +57,7 @@ async def _render_profile(
     text = t(
         "profile_message",
         telegram_id=user.telegram_id,
-        tier_badge=_tier_badge(t, user),
+        tier_badge=_tier_badge(t, user, global_unlimited=settings.GLOBAL_UNLIMITED_MODE),
         trader_id=trader_id_display,
         deposit=f"{user.total_deposit_usd:.2f}",
         vip_min=f"{settings.VIP_MIN_DEPOSIT_USD:.0f}",
@@ -73,7 +73,7 @@ async def _render_profile(
         t,
         ref_url=settings.get_referral_url(lang),
         telegram_id=user.telegram_id,
-        is_vip=(user.is_vip or user.is_admin_unlimited),
+        is_vip=(user.is_vip or user.is_admin_unlimited or settings.GLOBAL_UNLIMITED_MODE),
         alerts_enabled=user.auto_alerts_enabled,
         promo_code=settings.PROMO_CODE,
     )
